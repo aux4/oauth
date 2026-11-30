@@ -136,6 +136,20 @@ CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:87
 {"status":"pending"}
 ```
 
+### should not return a code when quota delete returns HTTP 200 deleted false
+
+The control plane uses `200/{deleted:false}` for an already-consumed or absent
+object. The client must treat that as a lost consume race, not as success.
+
+```execute
+CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session park --id deletefalse123456 --code RACE && CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session poll --id deletefalse123456
+```
+
+```expect
+{"status":"parked"}
+{"status":"pending"}
+```
+
 ### should return pending when the object is not found (404)
 
 ```execute

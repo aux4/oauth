@@ -55,7 +55,10 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ committed: true })); return;
     }
     const current = generations.get(parsed.logicalPath) || 0;
-    if (parsed.expectedGeneration !== current) { res.writeHead(409); res.end(); return; }
+    if (parsed.logicalPath.includes("deletefalse")) {
+      res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ deleted: false })); return;
+    }
+    if (parsed.expectedGeneration !== current) { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ deleted: false })); return; }
     store.delete(parsed.logicalPath);
     generations.set(parsed.logicalPath, current + 1);
     res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ deleted: true })); return;

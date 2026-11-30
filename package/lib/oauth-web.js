@@ -457,6 +457,9 @@ async function commitQuotaObject({ requestId, logicalPath, sizeBytes, checksum, 
     body: JSON.stringify({ requestId, logicalPath, sizeBytes, checksum, expectedGeneration })
   });
   if (!res.ok) throw new Error(`quota commit failed: HTTP ${res.status}`);
+  let body;
+  try { body = await res.json(); } catch { throw new Error("quota commit returned invalid JSON"); }
+  if (body?.committed !== true) throw new Error("quota commit was not acknowledged");
 }
 
 async function deleteQuotaObject({ logicalPath, expectedGeneration }) {
@@ -465,7 +468,12 @@ async function deleteQuotaObject({ logicalPath, expectedGeneration }) {
     headers: { Authorization: `Bearer ${process.env.CLOUD_SYNC_TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify({ logicalPath, expectedGeneration })
   });
-  return res.ok;
+  if (!res.ok) return false;
+  let body;
+  try { body = await res.json(); } catch { return false; }
+  // DeleteSyncObject deliberately returns 200/{deleted:false} when the object
+  // was already absent or another poll won. Only true is the single-use win.
+  return body?.deleted === true;
 }
 
 // SHARED park: mint a PUT and write the record to the presigned url. Throws on any
