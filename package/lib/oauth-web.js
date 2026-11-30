@@ -375,12 +375,25 @@ function applyMap(profile, map) {
 //                         paths to the VM's own S3 folder and may restrict which
 //                         prefixes are allowed outside the default `state` tree —
 //                         this needs validation against the live mint endpoint.
+//   OAUTH_BROKER_QUIESCE_NEW_SESSIONS  exactly "true" rejects new parks while
+//                         leaving polling of existing sessions unchanged. This
+//                         first-party maintenance gate is disabled by default;
+//                         when requested, the control plane identity env vars
+//                         must also identify aux4/oauth-broker.
 const SESSION_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{16,200}$/;
 
 // SHARED store is used when the platform's sync env is present; otherwise LOCAL files.
 function sharedStoreEnabled() {
   return Boolean(process.env.CLOUD_SYNC_URL) && Boolean(process.env.CLOUD_SYNC_TOKEN);
+}
+
+function quiesceRequested() {
+  return process.env.OAUTH_BROKER_QUIESCE_NEW_SESSIONS === "true";
+}
+
+function brokerIdentityVerified() {
+  return process.env.AUX4_CLOUD_SCOPE === "aux4" && process.env.AUX4_CLOUD_MACHINE === "oauth-broker";
 }
 
 // Relative object path for a session, under the configurable prefix. The id is
@@ -538,6 +551,14 @@ async function sessionPark(args) {
       : { code: args.code || "", ts: Date.now() };
   if (!record.error && record.code === "") {
     fail("Error: no code or error to park");
+  }
+  // Check before touching either backend. Poll remains available so sessions
+  // parked before maintenance can complete or expire normally.
+  if (quiesceRequested() && !brokerIdentityVerified()) {
+    fail("Error: OAuth broker quiesce binding is invalid");
+  }
+  if (quiesceRequested()) {
+    fail("Error: OAuth broker is quiesced; new sessions are temporarily disabled");
   }
 
   if (sharedStoreEnabled()) {

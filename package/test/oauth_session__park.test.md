@@ -58,6 +58,38 @@ aux4 oauth session poll --id short --dir /tmp/oauth-sess-local-d
 Error: invalid session id
 ```
 
+### should quiesce new sessions without affecting polling
+
+The maintenance gate rejects a new park before touching the store. Polling
+remains available for sessions parked before the gate and still observes their
+normal single-use and expiry behavior.
+
+```execute
+AUX4_CLOUD_SCOPE=aux4 AUX4_CLOUD_MACHINE=oauth-broker OAUTH_BROKER_QUIESCE_NEW_SESSIONS=true aux4 oauth session park --id quiescedlocal1234 --code BLOCKED --dir /tmp/oauth-sess-quiesced
+```
+
+```error:partial
+Error: OAuth broker is quiesced; new sessions are temporarily disabled
+```
+
+```execute
+AUX4_CLOUD_SCOPE=aux4 AUX4_CLOUD_MACHINE=oauth-broker OAUTH_BROKER_QUIESCE_NEW_SESSIONS=true aux4 oauth session poll --id quiescedlocal1234 --dir /tmp/oauth-sess-quiesced
+```
+
+```expect
+{"status":"pending"}
+```
+
+### should fail closed when the maintenance identity binding is wrong
+
+```execute
+AUX4_CLOUD_SCOPE=aux4 AUX4_CLOUD_MACHINE=other OAUTH_BROKER_QUIESCE_NEW_SESSIONS=true aux4 oauth session park --id badbindinglocal1 --code BLOCKED --dir /tmp/oauth-sess-bad-binding
+```
+
+```error:partial
+Error: OAuth broker quiesce binding is invalid
+```
+
 ## shared store
 
 The mock control plane (`mock-sync-server.js`) listens on `localhost:8732`. Its

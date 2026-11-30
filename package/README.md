@@ -345,3 +345,4 @@ A poll never fails on a transient store/network error — it degrades to `{"stat
 - `CLOUD_SYNC_URL` — control-plane mint endpoint. When set together with `CLOUD_SYNC_TOKEN`, the session store uses the shared (cloud) backend instead of local files.
 - `CLOUD_SYNC_TOKEN` — Bearer token for the mint call. Required (with `CLOUD_SYNC_URL`) to enable the shared session store.
 - `OAUTH_SESSION_PREFIX` — relative-path prefix for shared session objects (default `oauth-sessions`).
+- `OAUTH_BROKER_QUIESCE_NEW_SESSIONS` — set exactly to `true` during a controlled first-party maintenance window to reject new session parks. The control plane must also inject its reserved identity values `AUX4_CLOUD_SCOPE=aux4` and `AUX4_CLOUD_MACHINE=oauth-broker`; an invalid binding fails closed. Existing sessions remain pollable and expire normally; disabled by default.
