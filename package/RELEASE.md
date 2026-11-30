@@ -1,5 +1,12 @@
 # aux4/oauth 0.1.6
 
+## 0.1.8
+
+- Added an identity-bound broker quiesce gate for controlled maintenance.
+- Added quota-enrolled shared session storage under `state/` with reservation,
+  commit, generation-checked delete, and replay-safe concurrent polling.
+- Documented the required seven-day legacy-session drain before quota enrollment.
+
 ## Added
 
 - **Shared session store for the broker.** `oauth session park` / `oauth session poll`

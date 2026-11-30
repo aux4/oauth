@@ -120,6 +120,22 @@ CLOUD_SYNC_URL=http://localhost:8732/mint CLOUD_SYNC_TOKEN=TESTTOKEN aux4 oauth 
 {"status":"pending"}
 ```
 
+### should use quota reservations under state for an enrolled broker
+
+An enrolled broker uses the quota-approved `state/` tree, commits the staged
+PUT, and performs a conditional control-plane delete. A second poll cannot
+replay a code after the first poll wins the delete race.
+
+```execute
+CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session park --id quotashared123456 --code QUOTACODE && CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session poll --id quotashared123456 && CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session poll --id quotashared123456
+```
+
+```expect
+{"status":"parked"}
+{"status":"ready","code":"QUOTACODE"}
+{"status":"pending"}
+```
+
 ### should return pending when the object is not found (404)
 
 ```execute

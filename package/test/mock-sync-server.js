@@ -29,6 +29,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 
 // In-memory object store keyed by relative path.
 const store = new Map();
+const generations = new Map();
 
 // Pre-seed an already-expired session so poll returns {status:"expired"}.
 store.set("oauth-sessions/expiredsessionaaaaaaaa.json", JSON.stringify({ code: "STALE", ts: 1 }));
@@ -43,6 +44,22 @@ function readBody(req) {
 
 const server = http.createServer(async (req, res) => {
   const body = await readBody(req);
+
+  if (req.method === "POST" && (["/commit", "/delete", "/v1/sync/commit", "/v1/sync/delete"].includes(req.url))) {
+    if ((req.headers["authorization"] || "") !== `Bearer ${TOKEN}`) {
+      res.writeHead(401); res.end(); return;
+    }
+    const parsed = JSON.parse(body || "{}");
+    if (req.url.endsWith("/commit")) {
+      generations.set(parsed.logicalPath, (generations.get(parsed.logicalPath) || 0) + 1);
+      res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ committed: true })); return;
+    }
+    const current = generations.get(parsed.logicalPath) || 0;
+    if (parsed.expectedGeneration !== current) { res.writeHead(409); res.end(); return; }
+    store.delete(parsed.logicalPath);
+    generations.set(parsed.logicalPath, current + 1);
+    res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ deleted: true })); return;
+  }
 
   if (req.method === "POST" && req.url === "/mint") {
     if ((req.headers["authorization"] || "") !== `Bearer ${TOKEN}`) {
@@ -65,16 +82,19 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const urls = [];
+    const quotaReservations = [];
     for (const op of operations) {
       if (!op || !op.method || !op.path) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "bad_operation" }));
         return;
       }
-      urls.push({ method: op.method, path: op.path, url: `${ORIGIN}/s3/${op.path}` });
+      const quotaGeneration = op.method === "GET" && op.path.startsWith("state/") ? (generations.get(op.path) || 0) : undefined;
+      urls.push({ method: op.method, path: op.path, url: `${ORIGIN}/s3/${op.path}`, ...(quotaGeneration !== undefined ? { quotaGeneration } : {}), ...(op.quota ? { headers: { "content-length": String(op.quota.sizeBytes), "x-amz-checksum-sha256": Buffer.from(op.quota.checksum, "hex").toString("base64"), "if-none-match": "*" } } : {}) });
+      if (op.quota) quotaReservations.push({ ...op.quota, expectedGeneration: generations.get(op.path) || 0 });
     }
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ urls }));
+    res.end(JSON.stringify({ urls, ...(quotaReservations.length ? { quotaReservations } : {}) }));
     return;
   }
 

@@ -338,6 +338,24 @@ aux4 oauth session poll --id <sessionId>
 
 A poll never fails on a transient store/network error — it degrades to `{"status":"pending"}` so the caller simply polls again.
 
+### Quota-enrolled broker migration
+
+When `CLOUD_VM_STORAGE_QUOTA_ENABLED=true`, shared sessions use
+`state/oauth-sessions/<id>.json` and every park performs the control-plane
+reservation → presigned PUT → commit sequence. Poll uses the quota snapshot
+generation and the control-plane conditional delete; a losing concurrent poll
+returns `pending` and never exposes the code, preserving single-use semantics.
+
+The old `oauth-sessions/` objects are intentionally not read after enrollment:
+the quota API permits mutations only under `state/`, so attempting to consume a
+legacy object would either fail to delete it or permit replay. Before enabling
+quota on the broker, quiesce new parks on the old deployment, keep that old
+deployment serving polls, and wait the full seven-day presigned-URL drain plus
+the maximum invocation lifetime. Verify no legacy objects remain, then deploy
+the quota-enabled package. This is a replacement/deployment window, not an
+in-place environment flip; no session objects are deleted by the package during
+the transition.
+
 ## Environment Variables
 
 - `OAUTH_CLIENT_ID` — default for `--clientId`.
