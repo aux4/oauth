@@ -94,7 +94,8 @@ const server = http.createServer(async (req, res) => {
       }
       const quotaGeneration = op.method === "GET" && op.path.startsWith("state/") ? (generations.get(op.path) || 0) : undefined;
       urls.push({ method: op.method, path: op.path, url: `${ORIGIN}/s3/${op.path}`, ...(quotaGeneration !== undefined ? { quotaGeneration } : {}), ...(op.quota ? { headers: { "content-length": String(op.quota.sizeBytes), "x-amz-checksum-sha256": Buffer.from(op.quota.checksum, "hex").toString("base64"), "if-none-match": "*" } } : {}) });
-      if (op.quota) quotaReservations.push({ ...op.quota, expectedGeneration: generations.get(op.path) || 0 });
+      if (op.quota) quotaReservations.push({ method: op.method, path: op.path,
+        reservation: { ...op.quota, logicalPath: op.path, expectedGeneration: generations.get(op.path) || 0 } });
     }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ urls, ...(quotaReservations.length ? { quotaReservations } : {}) }));

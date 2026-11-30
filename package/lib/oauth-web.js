@@ -493,8 +493,10 @@ async function sharedPark(id, record) {
   const requestId = crypto.randomBytes(16).toString("hex");
   const grant = await mintSyncGrant([{ method: "PUT", path: rel, quota: { requestId, sizeBytes: body.length, checksum } }]);
   const url = grant.urls.get(`PUT ${rel}`);
-  const reservation = grant.quotaReservations?.[0];
-  if (!url || !reservation || reservation.requestId !== requestId) throw new Error("mint did not return a quota reservation");
+  const reservationEnvelope = grant.quotaReservations?.find(entry => entry.method === "PUT" && entry.path === rel);
+  const reservation = reservationEnvelope?.reservation;
+  if (!url || !reservation || reservation.requestId !== requestId || reservation.logicalPath !== rel
+      || reservation.expectedGeneration === undefined) throw new Error("mint did not return a quota reservation");
   const headers = grant.headers?.get(`PUT ${rel}`) || {};
   const res = await fetch(url, { method: "PUT", headers, body });
   if (!res.ok) throw new Error(`park PUT failed: HTTP ${res.status}`);
