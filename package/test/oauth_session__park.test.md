@@ -136,6 +136,16 @@ CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:87
 {"status":"pending"}
 ```
 
+### should retain concurrent session codes across a lost commit acknowledgement
+
+```execute
+node --test check-concurrent-sessions.cjs
+```
+
+```expect:partial
+independent quota sessions survive a lost commit response and consume once
+```
+
 ### should not return a code when quota delete returns HTTP 200 deleted false
 
 The control plane uses `200/{deleted:false}` for an already-consumed or absent

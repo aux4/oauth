@@ -450,16 +450,37 @@ async function mintSyncUrls(operations) {
   return (await mintSyncGrant(operations)).urls;
 }
 
-async function commitQuotaObject({ requestId, logicalPath, sizeBytes, checksum, expectedGeneration }) {
-  const res = await fetch(controlPlaneUrl("/v1/sync/commit"), {
-    method: "POST",
-    headers: { Authorization: `Bearer ${process.env.CLOUD_SYNC_TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ requestId, logicalPath, sizeBytes, checksum, expectedGeneration })
-  });
-  if (!res.ok) throw new Error(`quota commit failed: HTTP ${res.status}`);
-  let body;
-  try { body = await res.json(); } catch { throw new Error("quota commit returned invalid JSON"); }
-  if (body?.committed !== true) throw new Error("quota commit was not acknowledged");
+async function commitQuotaObject({ requestId, logicalPath, sizeBytes, checksum }) {
+  // This reservation creates one session path. The control plane checks its
+  // ifMatch condition while retrying unrelated VM-wide generation changes.
+  const payload = JSON.stringify({ requestId, logicalPath, sizeBytes, checksum, expectedGeneration: -1 });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let res;
+    try {
+      res = await fetch(controlPlaneUrl("/v1/sync/commit"), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${process.env.CLOUD_SYNC_TOKEN}`, "Content-Type": "application/json" },
+        body: payload
+      });
+    } catch (error) {
+      if (attempt === 0) continue;
+      throw error;
+    }
+    // A lost acknowledgement can follow a successful commit. Replay only the
+    // original reservation so the control plane can return its stored result.
+    if (attempt === 0 && res.status >= 500) {
+      await res.body?.cancel();
+      continue;
+    }
+    if (!res.ok) throw new Error(`quota commit failed: HTTP ${res.status}`);
+    let body;
+    try { body = await res.json(); } catch {
+      if (attempt === 0) continue;
+      throw new Error("quota commit returned invalid JSON");
+    }
+    if (body?.committed !== true) throw new Error("quota commit was not acknowledged");
+    return;
+  }
 }
 
 async function deleteQuotaObject({ logicalPath, expectedGeneration }) {
@@ -491,7 +512,7 @@ async function sharedPark(id, record) {
   const body = Buffer.from(JSON.stringify(record));
   const checksum = crypto.createHash("sha256").update(body).digest("hex");
   const requestId = crypto.randomBytes(16).toString("hex");
-  const grant = await mintSyncGrant([{ method: "PUT", path: rel, quota: { requestId, sizeBytes: body.length, checksum } }]);
+  const grant = await mintSyncGrant([{ method: "PUT", path: rel, ifMatch: "none", quota: { requestId, sizeBytes: body.length, checksum } }]);
   const url = grant.urls.get(`PUT ${rel}`);
   const reservationEnvelope = grant.quotaReservations?.find(entry => entry.method === "PUT" && entry.path === rel);
   const reservation = reservationEnvelope?.reservation;
@@ -500,7 +521,7 @@ async function sharedPark(id, record) {
   const headers = grant.headers?.get(`PUT ${rel}`) || {};
   const res = await fetch(url, { method: "PUT", headers, body });
   if (!res.ok) throw new Error(`park PUT failed: HTTP ${res.status}`);
-  await commitQuotaObject({ requestId, logicalPath: rel, sizeBytes: body.length, checksum, expectedGeneration: reservation.expectedGeneration });
+  await commitQuotaObject({ requestId, logicalPath: rel, sizeBytes: body.length, checksum });
 }
 
 // SHARED poll: mint a GET, fetch the record; 404/403/missing -> pending. On a valid,
