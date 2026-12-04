@@ -375,6 +375,11 @@ function applyMap(profile, map) {
 //                         paths to the VM's own S3 folder and may restrict which
 //                         prefixes are allowed outside the default `state` tree —
 //                         this needs validation against the live mint endpoint.
+//   OAUTH_BROKER_QUIESCE_NEW_SESSIONS  exactly "true" rejects new parks while
+//                         leaving polling of existing sessions unchanged. This
+//                         first-party maintenance gate is disabled by default;
+//                         when requested, the control plane identity env vars
+//                         must also identify aux4/oauth-broker.
 const SESSION_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{16,200}$/;
 
@@ -383,11 +388,33 @@ function sharedStoreEnabled() {
   return Boolean(process.env.CLOUD_SYNC_URL) && Boolean(process.env.CLOUD_SYNC_TOKEN);
 }
 
+function quiesceRequested() {
+  return process.env.OAUTH_BROKER_QUIESCE_NEW_SESSIONS === "true";
+}
+
+function brokerIdentityVerified() {
+  return process.env.AUX4_CLOUD_SCOPE === "aux4" && process.env.AUX4_CLOUD_MACHINE === "oauth-broker";
+}
+
+function quotaSessionStoreEnabled() {
+  return process.env.CLOUD_VM_STORAGE_QUOTA_ENABLED === "true";
+}
+
 // Relative object path for a session, under the configurable prefix. The id is
 // validated by safeSessionId before this is called, so it is path-traversal safe.
 function sessionRelPath(id) {
-  const prefix = process.env.OAUTH_SESSION_PREFIX || "oauth-sessions";
+  // Quota-enrolled VMs may mutate only the state/ tree. The old prefix remains
+  // available only to the pre-enrollment broker during the bounded drain.
+  const prefix = quotaSessionStoreEnabled() ? "state/oauth-sessions" : (process.env.OAUTH_SESSION_PREFIX || "oauth-sessions");
   return `${prefix}/${id}.json`;
+}
+
+function controlPlaneUrl(route) {
+  const base = process.env.AUX4_CLOUD_API_URL;
+  if (base) return `${base.replace(/\/$/, "")}${route}`;
+  const sync = process.env.CLOUD_SYNC_URL;
+  if (sync?.endsWith("/v1/sync/urls")) return sync.slice(0, -"/v1/sync/urls".length) + route;
+  throw new Error("control-plane API URL is not configured");
 }
 
 // Ask the control plane to sign a batch of operations. Mirrors the cloud-file-sync
@@ -395,7 +422,7 @@ function sessionRelPath(id) {
 // { urls:[{method,path,url}] }. Returns a Map "METHOD <path>" -> presigned url. The
 // actual object op is then run against the url with NO Authorization header (the
 // presigned url is self-authenticating; sending auth can make S3 reject it).
-async function mintSyncUrls(operations) {
+async function mintSyncGrant(operations) {
   const res = await fetch(process.env.CLOUD_SYNC_URL, {
     method: "POST",
     headers: {
@@ -409,29 +436,92 @@ async function mintSyncUrls(operations) {
   }
   const parsed = JSON.parse(await res.text());
   const map = new Map();
+  const headers = new Map();
+  const generations = new Map();
   for (const entry of parsed.urls || []) {
     map.set(`${entry.method} ${entry.path}`, entry.url);
+    if (entry.headers) headers.set(`${entry.method} ${entry.path}`, entry.headers);
+    if (entry.quotaGeneration !== undefined) generations.set(`${entry.method} ${entry.path}`, entry.quotaGeneration);
   }
-  return map;
+  return { urls: map, headers, generations, quotaReservations: parsed.quotaReservations || [] };
+}
+
+async function mintSyncUrls(operations) {
+  return (await mintSyncGrant(operations)).urls;
+}
+
+async function commitQuotaObject({ requestId, logicalPath, sizeBytes, checksum }) {
+  // This reservation creates one session path. The control plane checks its
+  // ifMatch condition while retrying unrelated VM-wide generation changes.
+  const payload = JSON.stringify({ requestId, logicalPath, sizeBytes, checksum, expectedGeneration: -1 });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let res;
+    try {
+      res = await fetch(controlPlaneUrl("/v1/sync/commit"), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${process.env.CLOUD_SYNC_TOKEN}`, "Content-Type": "application/json" },
+        body: payload
+      });
+    } catch (error) {
+      if (attempt === 0) continue;
+      throw error;
+    }
+    // A lost acknowledgement can follow a successful commit. Replay only the
+    // original reservation so the control plane can return its stored result.
+    if (attempt === 0 && res.status >= 500) {
+      await res.body?.cancel();
+      continue;
+    }
+    if (!res.ok) throw new Error(`quota commit failed: HTTP ${res.status}`);
+    let body;
+    try { body = await res.json(); } catch {
+      if (attempt === 0) continue;
+      throw new Error("quota commit returned invalid JSON");
+    }
+    if (body?.committed !== true) throw new Error("quota commit was not acknowledged");
+    return;
+  }
+}
+
+async function deleteQuotaObject({ logicalPath, expectedGeneration }) {
+  const res = await fetch(controlPlaneUrl("/v1/sync/delete"), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.CLOUD_SYNC_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ logicalPath, expectedGeneration })
+  });
+  if (!res.ok) return false;
+  let body;
+  try { body = await res.json(); } catch { return false; }
+  // DeleteSyncObject deliberately returns 200/{deleted:false} when the object
+  // was already absent or another poll won. Only true is the single-use win.
+  return body?.deleted === true;
 }
 
 // SHARED park: mint a PUT and write the record to the presigned url. Throws on any
 // failure so the caller (sessionPark) can surface a non-zero exit to the callback route.
 async function sharedPark(id, record) {
   const rel = sessionRelPath(id);
-  const urls = await mintSyncUrls([{ method: "PUT", path: rel }]);
-  const url = urls.get(`PUT ${rel}`);
-  if (!url) {
-    throw new Error("mint did not return a PUT url");
+  if (!quotaSessionStoreEnabled()) {
+    const urls = await mintSyncUrls([{ method: "PUT", path: rel }]);
+    const url = urls.get(`PUT ${rel}`);
+    if (!url) throw new Error("mint did not return a PUT url");
+    const res = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record) });
+    if (!res.ok) throw new Error(`park PUT failed: HTTP ${res.status}`);
+    return;
   }
-  const res = await fetch(url, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(record)
-  });
-  if (!res.ok) {
-    throw new Error(`park PUT failed: HTTP ${res.status}`);
-  }
+  const body = Buffer.from(JSON.stringify(record));
+  const checksum = crypto.createHash("sha256").update(body).digest("hex");
+  const requestId = crypto.randomBytes(16).toString("hex");
+  const grant = await mintSyncGrant([{ method: "PUT", path: rel, ifMatch: "none", quota: { requestId, sizeBytes: body.length, checksum } }]);
+  const url = grant.urls.get(`PUT ${rel}`);
+  const reservationEnvelope = grant.quotaReservations?.find(entry => entry.method === "PUT" && entry.path === rel);
+  const reservation = reservationEnvelope?.reservation;
+  if (!url || !reservation || reservation.requestId !== requestId || reservation.logicalPath !== rel
+      || reservation.expectedGeneration === undefined) throw new Error("mint did not return a quota reservation");
+  const headers = grant.headers?.get(`PUT ${rel}`) || {};
+  const res = await fetch(url, { method: "PUT", headers, body });
+  if (!res.ok) throw new Error(`park PUT failed: HTTP ${res.status}`);
+  await commitQuotaObject({ requestId, logicalPath: rel, sizeBytes: body.length, checksum });
 }
 
 // SHARED poll: mint a GET, fetch the record; 404/403/missing -> pending. On a valid,
@@ -453,13 +543,13 @@ async function deleteShared(rel) {
 
 async function sharedPoll(id) {
   const rel = sessionRelPath(id);
-  let getUrls;
+  let getGrant;
   try {
-    getUrls = await mintSyncUrls([{ method: "GET", path: rel }]);
+    getGrant = await mintSyncGrant([{ method: "GET", path: rel }]);
   } catch {
     return { status: "pending" };
   }
-  const getUrl = getUrls.get(`GET ${rel}`);
+  const getUrl = getGrant.urls.get(`GET ${rel}`);
   if (!getUrl) {
     return { status: "pending" };
   }
@@ -480,15 +570,26 @@ async function sharedPoll(id) {
     return { status: "pending" };
   }
   if (!record.ts || Date.now() - record.ts > SESSION_TTL_MS) {
+    if (quotaSessionStoreEnabled()) {
+      const deleted = await deleteQuotaObject({ logicalPath: rel, expectedGeneration: getGrant.generations.get(`GET ${rel}`) });
+      return deleted ? { status: "expired" } : { status: "pending" };
+    }
     // Expired: remove the orphan so an abandoned login does not linger until the
     // control-plane lifecycle rule sweeps it. Best-effort — a failed delete is
     // harmless (the record is TTL-bounded and the lifecycle rule is the backstop).
     await deleteShared(rel);
     return { status: "expired" };
   }
-  // Single-use: delete before returning so the code can never be replayed. Best-effort
-  // — a failed delete still returns the code (the record is TTL-bounded regardless).
-  await deleteShared(rel);
+  // Quota deletes are conditional on the observed generation. A failed delete
+  // means another poll won the race (or the state changed), so never return the
+  // code and risk replay. Legacy pre-enrollment deletes retain their historical
+  // best-effort behavior during the bounded drain only.
+  if (quotaSessionStoreEnabled()) {
+    const deleted = await deleteQuotaObject({ logicalPath: rel, expectedGeneration: getGrant.generations.get(`GET ${rel}`) });
+    if (!deleted) return { status: "pending" };
+  } else {
+    await deleteShared(rel);
+  }
   if (record.error) {
     return { status: "error", error: record.error };
   }
@@ -538,6 +639,14 @@ async function sessionPark(args) {
       : { code: args.code || "", ts: Date.now() };
   if (!record.error && record.code === "") {
     fail("Error: no code or error to park");
+  }
+  // Check before touching either backend. Poll remains available so sessions
+  // parked before maintenance can complete or expire normally.
+  if (quiesceRequested() && !brokerIdentityVerified()) {
+    fail("Error: OAuth broker quiesce binding is invalid");
+  }
+  if (quiesceRequested()) {
+    fail("Error: OAuth broker is quiesced; new sessions are temporarily disabled");
   }
 
   if (sharedStoreEnabled()) {

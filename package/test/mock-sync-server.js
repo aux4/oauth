@@ -25,10 +25,13 @@ const http = require("http");
 
 const PORT = Number(process.env.MOCK_SYNC_PORT || 8732);
 const TOKEN = process.env.MOCK_SYNC_TOKEN || "TESTTOKEN";
-const ORIGIN = `http://localhost:${PORT}`;
+
 
 // In-memory object store keyed by relative path.
 const store = new Map();
+let generation = 0;
+const reservations = new Map();
+const staged = new Map();
 
 // Pre-seed an already-expired session so poll returns {status:"expired"}.
 store.set("oauth-sessions/expiredsessionaaaaaaaa.json", JSON.stringify({ code: "STALE", ts: 1 }));
@@ -43,6 +46,36 @@ function readBody(req) {
 
 const server = http.createServer(async (req, res) => {
   const body = await readBody(req);
+
+  if (req.method === "POST" && (["/commit", "/delete", "/v1/sync/commit", "/v1/sync/delete"].includes(req.url))) {
+    if ((req.headers["authorization"] || "") !== `Bearer ${TOKEN}`) {
+      res.writeHead(401); res.end(); return;
+    }
+    const parsed = JSON.parse(body || "{}");
+    if (req.url.endsWith("/commit")) {
+      const reservation = reservations.get(parsed.requestId);
+      if (!reservation || reservation.path !== parsed.logicalPath) { res.writeHead(400); res.end(); return; }
+      if (!reservation.committed) {
+        if ((parsed.expectedGeneration !== -1 && parsed.expectedGeneration !== generation)
+            || (reservation.ifMatch === "none" && store.has(parsed.logicalPath))) {
+          res.writeHead(409); res.end(); return;
+        }
+        if (!staged.has(parsed.requestId)) { res.writeHead(400); res.end(); return; }
+        store.set(parsed.logicalPath, staged.get(parsed.requestId));
+        staged.delete(parsed.requestId);
+        generation++;
+        reservation.committed = true;
+        if (process.env.MOCK_LOSE_COMMIT_ACK === "true") { res.destroy(); return; }
+      }
+      res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ committed: true })); return;
+    }
+    if (parsed.logicalPath.includes("deletefalse") || !store.has(parsed.logicalPath) || parsed.expectedGeneration !== generation) {
+      res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ deleted: false })); return;
+    }
+    store.delete(parsed.logicalPath);
+    generation++;
+    res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ deleted: true })); return;
+  }
 
   if (req.method === "POST" && req.url === "/mint") {
     if ((req.headers["authorization"] || "") !== `Bearer ${TOKEN}`) {
@@ -64,18 +97,33 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ error: "missing_operations" }));
       return;
     }
+    const ORIGIN = `http://localhost:${server.address().port}`;
     const urls = [];
+    const quotaReservations = [];
     for (const op of operations) {
       if (!op || !op.method || !op.path) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "bad_operation" }));
         return;
       }
-      urls.push({ method: op.method, path: op.path, url: `${ORIGIN}/s3/${op.path}` });
+      const quotaGeneration = op.method === "GET" && op.path.startsWith("state/") ? generation : undefined;
+      urls.push({ method: op.method, path: op.path, url: op.quota ? `${ORIGIN}/staging/${op.quota.requestId}` : `${ORIGIN}/s3/${op.path}`, ...(quotaGeneration !== undefined ? { quotaGeneration } : {}), ...(op.quota ? { headers: { "content-length": String(op.quota.sizeBytes), "x-amz-checksum-sha256": Buffer.from(op.quota.checksum, "hex").toString("base64"), "if-none-match": "*" } } : {}) });
+      if (op.quota) reservations.set(op.quota.requestId, { path: op.path, ifMatch: op.ifMatch });
+      if (op.quota) quotaReservations.push({ method: op.method, path: op.path,
+        reservation: { ...op.quota, logicalPath: op.path, expectedGeneration: generation } });
     }
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ urls }));
+    res.end(JSON.stringify({ urls, ...(quotaReservations.length ? { quotaReservations } : {}) }));
     return;
+  }
+
+  if (req.method === "PUT" && req.url.startsWith("/staging/")) {
+    const id = req.url.slice("/staging/".length);
+    if (!reservations.has(id) || req.headers.authorization || staged.has(id)) {
+      res.writeHead(403); res.end(); return;
+    }
+    staged.set(id, body);
+    res.writeHead(200); res.end(); return;
   }
 
   if (req.url.startsWith("/s3/")) {
@@ -115,5 +163,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  process.stdout.write(`listening on ${PORT}\n`);
+  process.stdout.write(`listening on ${server.address().port}\n`);
 });
