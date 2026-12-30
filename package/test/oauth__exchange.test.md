@@ -2,24 +2,27 @@
 
 The `exchange` command exchanges an authorization code for tokens and builds a
 principal from the userinfo endpoint, applying the provider's field map. These
-tests stand up a tiny local Node mock OAuth server (token + userinfo endpoints)
+tests stand up a tiny local Go mock OAuth server (token + userinfo endpoints)
 in a `beforeAll` hook and assert that the principal is built correctly and that
 the field map is applied (a GitHub-style `id` → `sub` remap). Error paths for
 missing resolved URLs are tested without a server.
 
 ## token exchange against a mock server
 
-The mock OAuth server (`mock-oauth-server.js`, shipped alongside this test) is
+The mock OAuth server (`mock.go`, shipped alongside this test) is
 started in `beforeAll` and stopped in `afterAll`. It serves a token endpoint and
 a GitHub-style userinfo endpoint on `localhost:8731`.
 
 ```beforeAll
-nohup node mock-oauth-server.js >/dev/null 2>&1 &
+go build -o ./mock-8731 mock.go || exit 1
+nohup ./mock-8731 8731 >/dev/null 2>&1 &
+echo $! > mock-8731.pid
 sleep 1
 ```
 
 ```afterAll
-pkill -f mock-oauth-server.js
+kill "$(cat mock-8731.pid)"
+rm -f mock-8731.pid mock-8731
 ```
 
 ### should exchange the code and build a principal applying the field map (id to sub)
@@ -30,11 +33,11 @@ aux4 oauth exchange --provider github --tokenUrl http://localhost:8731/token --u
 
 ```expect:json
 {
-  "sub": 4242,
-  "username": "octocat",
-  "name": "The Octocat",
   "email": "octo@example.com",
-  "provider": "github"
+  "name": "The Octocat",
+  "provider": "github",
+  "sub": 4242,
+  "username": "octocat"
 }
 ```
 
@@ -46,10 +49,10 @@ aux4 oauth exchange --provider plain --tokenUrl http://localhost:8731/token --us
 
 ```expect:json
 {
+  "email": "octo@example.com",
   "id": 4242,
   "login": "octocat",
   "name": "The Octocat",
-  "email": "octo@example.com",
   "provider": "plain"
 }
 ```
@@ -68,11 +71,11 @@ aux4 oauth exchange --provider github --tokenUrl http://localhost:8731/token --u
   "expiresIn": 3600,
   "tokenType": "bearer",
   "principal": {
-    "sub": 4242,
+    "email": "octo@example.com",
     "login": "octocat",
     "name": "The Octocat",
-    "email": "octo@example.com",
-    "provider": "github"
+    "provider": "github",
+    "sub": 4242
   }
 }
 ```
@@ -118,11 +121,11 @@ aux4 oauth exchange --provider github --configFile config.yaml --clientId CID --
 
 ```expect:json
 {
-  "sub": 4242,
-  "username": "octocat",
-  "name": "The Octocat",
   "email": "octo@example.com",
-  "provider": "github"
+  "name": "The Octocat",
+  "provider": "github",
+  "sub": 4242,
+  "username": "octocat"
 }
 ```
 

@@ -4,18 +4,21 @@ The `refresh` command renews an access token from a refresh token, printing the
 new tokens as JSON. It is the primitive the OAuth broker's refresh route wraps:
 the broker holds the client secret and calls this so a thin client that never
 sees the secret can keep a long-lived session alive. These tests use the same
-tiny local Node mock OAuth server, whose token endpoint honours the
+tiny local Go mock OAuth server, whose token endpoint honours the
 `refresh_token` grant.
 
 ## refresh against a mock server
 
 ```beforeAll
-nohup node mock-oauth-server.js >/dev/null 2>&1 &
+go build -o ./mock-8731 mock.go || exit 1
+nohup ./mock-8731 8731 >/dev/null 2>&1 &
+echo $! > mock-8731.pid
 sleep 1
 ```
 
 ```afterAll
-pkill -f mock-oauth-server.js
+kill "$(cat mock-8731.pid)"
+rm -f mock-8731.pid mock-8731
 ```
 
 ### should exchange the refresh token for a new access token

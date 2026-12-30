@@ -12,7 +12,32 @@ For server-side web applications, two additional headless primitives — `author
 aux4 aux4 pkger install aux4/oauth
 ```
 
-This also installs the `aux4/curl` and `aux4/config` dependencies.
+This also installs `aux4/curl` and `aux4/config`. The OAuth commands resolve provider settings and delegate requests, PKCE and callback storage to the compiled curl engine. Use a release with `aux4 curl oauth session-callback`. Only the local integration tests build a Go mock server and use OpenSSL.
+
+## Hosted OAuth with per-app credentials
+
+Use `aux4 oauth begin` and `aux4 oauth complete` when each application has its own client ID and secret. The caller chooses a private credentials file per application. No separate callback server is required for a local grant. The shared commands leave the interactive login untouched.
+
+Store `clientId` and `clientSecret` as strings in a JSON object in `client.json` with mode 0600. Use a trusted, private directory for all three files. Keep secrets out of public parameters and URLs.
+
+```bash
+aux4 oauth begin --credentialsFile client.json --sessionFile pending.json \
+  --authUrl https://provider.example/authorize --tokenUrl https://provider.example/token \
+  --redirectUri https://app.example/api/callback --params '{"scope":"read write"}'
+```
+
+For a local grant, register `http://localhost:9876/callback` with the provider and use that value for `--redirectUri`. Run `complete` without `--responseFile`. It starts a listener bound to loopback, prints the approval URL, validates the returned state, and exchanges the code. Open the URL on the same computer while the command waits. The browser displays the authentication result after the token exchange. The provider authorization and token endpoints must still use HTTPS.
+
+For a hosted grant, open the returned `url` in the browser. Store the callback's actual `state` and `code` in a private `approval.json` file. When using a shared OAuth session store, retrieve the code by the exact state from the pending request. On denial, provide `error` instead of `code`.
+
+```bash
+aux4 oauth complete --credentialsFile client.json --sessionFile pending.json \
+  --responseFile approval.json --tokenUrl https://provider.example/token
+```
+
+The session expires after five minutes. Completion checks the state, client ID and token endpoint, consumes the session and posts the code to the HTTPS endpoint using client credentials in the form body. Redirects are refused. The JSON grant on stdout can contain tokens and provider-specific fields. Keep it private, verify the provider identity before use, and remove the approval file. Start a new session after denial, expiry or an unsuccessful exchange.
+
+PKCE S256 is enabled by default. Use `--pkce false` only for confidential clients whose provider requires a plain authorization code flow. `--params` accepts public string fields, including provider-specific scopes.
 
 ## Quick Start
 
@@ -358,9 +383,10 @@ the transition.
 
 ## Environment Variables
 
+- `OAUTH_BROKER_QUIESCE_NEW_SESSIONS` — set exactly to `true` during a controlled first-party maintenance window to reject new session parks. The control plane must also inject its reserved identity values `AUX4_CLOUD_SCOPE=aux4` and `AUX4_CLOUD_MACHINE=oauth-broker`; an invalid binding fails closed. Existing sessions remain pollable and expire normally; disabled by default.
+
 - `OAUTH_CLIENT_ID` — default for `--clientId`.
 - `OAUTH_CLIENT_SECRET` — default for `--clientSecret`.
 - `CLOUD_SYNC_URL` — control-plane mint endpoint. When set together with `CLOUD_SYNC_TOKEN`, the session store uses the shared (cloud) backend instead of local files.
 - `CLOUD_SYNC_TOKEN` — Bearer token for the mint call. Required (with `CLOUD_SYNC_URL`) to enable the shared session store.
 - `OAUTH_SESSION_PREFIX` — relative-path prefix for shared session objects (default `oauth-sessions`).
-- `OAUTH_BROKER_QUIESCE_NEW_SESSIONS` — set exactly to `true` during a controlled first-party maintenance window to reject new session parks. The control plane must also inject its reserved identity values `AUX4_CLOUD_SCOPE=aux4` and `AUX4_CLOUD_MACHINE=oauth-broker`; an invalid binding fails closed. Existing sessions remain pollable and expire normally; disabled by default.

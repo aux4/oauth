@@ -4,7 +4,7 @@ The `authorize-url` command is fully deterministic except for the random
 `codeVerifier` and generated `state`. Tests assert the URL structure, that the
 resolved `authUrl` and scopes are used, and — crucially — that
 `base64url(sha256(codeVerifier))` equals the `code_challenge` carried in the URL
-(proving PKCE S256 correctness). A small Node helper validates the PKCE binding.
+(proving PKCE S256 correctness). OpenSSL independently verifies the PKCE binding.
 
 ## explicit endpoint flags
 
@@ -21,7 +21,7 @@ aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authoriz
 ### should generate a random state when none is supplied
 
 ```execute
-aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes openid | node -e 'const s=require("fs").readFileSync(0,"utf8");const o=JSON.parse(s);console.log(o.state && o.state.length>0 ? "has-state" : "no-state");console.log(o.url.includes("state="+o.state) ? "url-has-state" : "url-missing-state")'
+aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes openid | (read -r data; state=$(echo "$data" | aux4 json get state | tr -d '"'); test ${#state} -ge 22 && echo has-state; echo "$data" | grep -Fq "state=$state&" && echo url-has-state)
 ```
 
 ```expect
@@ -34,14 +34,10 @@ url-has-state
 ### should produce a code_challenge equal to base64url(sha256(codeVerifier))
 
 ```execute
-aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes openid,email | node -e '
-const crypto = require("crypto");
-const o = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const challengeInUrl = new URL(o.url).searchParams.get("code_challenge");
-const b64url = b => Buffer.from(b).toString("base64").replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
-const computed = b64url(crypto.createHash("sha256").update(o.codeVerifier).digest());
-console.log(challengeInUrl === computed ? "pkce-match" : "pkce-mismatch");
-'
+aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes openid,email | (read -r data
+verifier=$(echo "$data" | aux4 json get codeVerifier | tr -d '"')
+challenge=$(printf %s "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+echo "$data" | grep -Fq "code_challenge=$challenge&" && echo pkce-match)
 ```
 
 ```expect
@@ -51,12 +47,7 @@ pkce-match
 ### should set code_challenge_method to S256 and response_type to code
 
 ```execute
-aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes openid | node -e '
-const o = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const p = new URL(o.url).searchParams;
-console.log(p.get("response_type"));
-console.log(p.get("code_challenge_method"));
-'
+aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes openid | aux4 json get url | sed -E 's/.*response_type=([^&]+).*code_challenge_method=([A-Za-z0-9]+).*/\1 \2/' | tr ' ' '\n'
 ```
 
 ```expect
@@ -128,41 +119,41 @@ and/or whitespace and always emits a single-space-joined `scope` (URL-encoded as
 ### should normalize comma-separated scopes to a single space
 
 ```execute
-aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "https://www.googleapis.com/auth/drive,openid,email" --state s | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(new URL(o.url).searchParams.get("scope"))'
+aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "https://www.googleapis.com/auth/drive,openid,email" --state s | aux4 json get url | sed -E 's/.*[?&]scope=([^&]*).*/\1/'
 ```
 
 ```expect
-https://www.googleapis.com/auth/drive openid email
+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive+openid+email
 ```
 
 ### should normalize space-separated scopes to the same result
 
 ```execute
-aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "https://www.googleapis.com/auth/drive openid email" --state s | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(new URL(o.url).searchParams.get("scope"))'
+aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "https://www.googleapis.com/auth/drive openid email" --state s | aux4 json get url | sed -E 's/.*[?&]scope=([^&]*).*/\1/'
 ```
 
 ```expect
-https://www.googleapis.com/auth/drive openid email
+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive+openid+email
 ```
 
 ### should collapse mixed commas and whitespace and drop empty entries
 
 ```execute
-aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "openid, email ,profile" --state s | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(new URL(o.url).searchParams.get("scope"))'
+aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "openid, email ,profile" --state s | aux4 json get url | sed -E 's/.*[?&]scope=([^&]*).*/\1/'
 ```
 
 ```expect
-openid email profile
+openid+email+profile
 ```
 
 ### should de-duplicate repeated scopes preserving order
 
 ```execute
-aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "openid,email,openid" --state s | node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(new URL(o.url).searchParams.get("scope"))'
+aux4 oauth authorize-url --provider acme --authUrl https://acme.example/authorize --clientId ACMEID --redirectUri https://app.example/callback --scopes "openid,email,openid" --state s | aux4 json get url | sed -E 's/.*[?&]scope=([^&]*).*/\1/'
 ```
 
 ```expect
-openid email
+openid+email
 ```
 
 ## missing-URL error path

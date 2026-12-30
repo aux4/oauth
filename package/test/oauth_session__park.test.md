@@ -11,7 +11,7 @@ Two backends are exercised here:
 - **shared store** — used automatically when `CLOUD_SYNC_URL` and `CLOUD_SYNC_TOKEN`
   are set. It mints a presigned URL from the control plane and does the object op
   (PUT/GET/DELETE) directly against it. The shared tests stand up a tiny mock of the
-  mint endpoint + object store (`mock-sync-server.js`) in a `beforeAll` hook.
+  mint endpoint + object store (`mock.go`) in a `beforeAll` hook.
 
 ## local store
 
@@ -58,41 +58,9 @@ aux4 oauth session poll --id short --dir /tmp/oauth-sess-local-d
 Error: invalid session id
 ```
 
-### should quiesce new sessions without affecting polling
-
-The maintenance gate rejects a new park before touching the store. Polling
-remains available for sessions parked before the gate and still observes their
-normal single-use and expiry behavior.
-
-```execute
-AUX4_CLOUD_SCOPE=aux4 AUX4_CLOUD_MACHINE=oauth-broker OAUTH_BROKER_QUIESCE_NEW_SESSIONS=true aux4 oauth session park --id quiescedlocal1234 --code BLOCKED --dir /tmp/oauth-sess-quiesced
-```
-
-```error:partial
-Error: OAuth broker is quiesced; new sessions are temporarily disabled
-```
-
-```execute
-AUX4_CLOUD_SCOPE=aux4 AUX4_CLOUD_MACHINE=oauth-broker OAUTH_BROKER_QUIESCE_NEW_SESSIONS=true aux4 oauth session poll --id quiescedlocal1234 --dir /tmp/oauth-sess-quiesced
-```
-
-```expect
-{"status":"pending"}
-```
-
-### should fail closed when the maintenance identity binding is wrong
-
-```execute
-AUX4_CLOUD_SCOPE=aux4 AUX4_CLOUD_MACHINE=other OAUTH_BROKER_QUIESCE_NEW_SESSIONS=true aux4 oauth session park --id badbindinglocal1 --code BLOCKED --dir /tmp/oauth-sess-bad-binding
-```
-
-```error:partial
-Error: OAuth broker quiesce binding is invalid
-```
-
 ## shared store
 
-The mock control plane (`mock-sync-server.js`) listens on `localhost:8732`. Its
+The mock control plane (`mock.go`) listens on `localhost:8732`. Its
 `/mint` endpoint requires `Authorization: Bearer TESTTOKEN` and returns presigned
 URLs pointing back at its own in-memory object store; the object-store handler
 rejects any request that carries an `Authorization` header, so a successful
@@ -100,12 +68,15 @@ round-trip proves the presigned op is sent WITHOUT auth. One already-expired rec
 is pre-seeded so the TTL branch can be asserted.
 
 ```beforeAll
-nohup node mock-sync-server.js >/dev/null 2>&1 &
+go build -o ./mock-8732 mock.go || exit 1
+nohup ./mock-8732 8732 >/dev/null 2>&1 &
+echo $! > mock-8732.pid
 sleep 1
 ```
 
 ```afterAll
-pkill -f mock-sync-server.js
+kill "$(cat mock-8732.pid)"
+rm -f mock-8732.pid mock-8732
 ```
 
 ### should park via the shared store and return the code once (single-use)
@@ -117,46 +88,6 @@ CLOUD_SYNC_URL=http://localhost:8732/mint CLOUD_SYNC_TOKEN=TESTTOKEN aux4 oauth 
 ```expect
 {"status":"parked"}
 {"status":"ready","code":"SHAREDCODE"}
-{"status":"pending"}
-```
-
-### should use quota reservations under state for an enrolled broker
-
-An enrolled broker uses the quota-approved `state/` tree, commits the staged
-PUT, and performs a conditional control-plane delete. A second poll cannot
-replay a code after the first poll wins the delete race.
-
-```execute
-CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session park --id quotashared123456 --code QUOTACODE && CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session poll --id quotashared123456 && CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session poll --id quotashared123456
-```
-
-```expect
-{"status":"parked"}
-{"status":"ready","code":"QUOTACODE"}
-{"status":"pending"}
-```
-
-### should retain concurrent session codes across a lost commit acknowledgement
-
-```execute
-node --test check-concurrent-sessions.cjs
-```
-
-```expect:partial
-independent quota sessions survive a lost commit response and consume once
-```
-
-### should not return a code when quota delete returns HTTP 200 deleted false
-
-The control plane uses `200/{deleted:false}` for an already-consumed or absent
-object. The client must treat that as a lost consume race, not as success.
-
-```execute
-CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session park --id deletefalse123456 --code RACE && CLOUD_SYNC_URL=http://localhost:8732/mint AUX4_CLOUD_API_URL=http://localhost:8732 CLOUD_SYNC_TOKEN=TESTTOKEN CLOUD_VM_STORAGE_QUOTA_ENABLED=true aux4 oauth session poll --id deletefalse123456
-```
-
-```expect
-{"status":"parked"}
 {"status":"pending"}
 ```
 

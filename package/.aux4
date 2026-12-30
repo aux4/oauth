@@ -1,7 +1,7 @@
 {
   "scope": "aux4",
   "name": "oauth",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "description": "Provider-agnostic OAuth2 client engine, delegating the authorization-code-with-PKCE flow to aux4/curl",
   "license": "Apache-2.0",
   "tags": [
@@ -15,13 +15,6 @@
   "dependencies": [
     "aux4/curl",
     "aux4/config"
-  ],
-  "system": [
-    [
-      "test:node --version",
-      "brew:node",
-      "linux:nodejs"
-    ]
   ],
   "profiles": [
     {
@@ -56,7 +49,7 @@
             "set:resolvedClientSecret=nvl(clientSecret, user.clientSecret)",
             "if(resolvedAuthUrl==) && echo \"Error: no authUrl for provider '${provider}'; pass --authUrl/--tokenUrl or install a provider package\" 1>&2 && exit 1 || true",
             "if(resolvedTokenUrl==) && echo \"Error: no tokenUrl for provider '${provider}'; pass --authUrl/--tokenUrl or install a provider package\" 1>&2 && exit 1 || true",
-            "aux4 curl oauth login ${provider} --clientId value(resolvedClientId) --clientSecret value(resolvedClientSecret) --authUrl value(resolvedAuthUrl) --tokenUrl value(resolvedTokenUrl) --scopes value(resolvedScopes) --callbackPort value(callbackPort) --tokenFile value(tokenFile)"
+            "aux4 curl oauth login ${provider} --clientId value(resolvedClientId) --clientSecret value(resolvedClientSecret) --authUrl value(resolvedAuthUrl) --tokenUrl value(resolvedTokenUrl) param(resolvedScopes:scopes) --callbackPort value(callbackPort) --tokenFile value(tokenFile)"
           ],
           "help": {
             "text": "Authenticate with a provider via the authorization-code flow (delegates to aux4 curl oauth login)",
@@ -185,7 +178,7 @@
             "set:resolvedAuthUrl=nvl(authUrl, user.authUrl, bundled.authUrl)",
             "set:resolvedScopes=nvl(scopes, user.scopes, bundled.scopes)",
             "if(resolvedAuthUrl==) && echo \"Error: no authUrl for provider '${provider}'; pass --authUrl or install a provider package\" 1>&2 && exit 1 || true",
-            "node ${packageDir}/lib/oauth-web.js authorize-url --authUrl value(resolvedAuthUrl) --clientId value(clientId) --redirectUri value(redirectUri) --scopes value(resolvedScopes) --state value(state)"
+            "aux4 curl oauth authorize-url --authUrl value(resolvedAuthUrl) --clientId value(clientId) --redirectUri value(redirectUri) param(resolvedScopes:scopes) param(state)"
           ],
           "help": {
             "text": "Build a PKCE authorization URL for the web login flow (prints url, codeVerifier, state as JSON)",
@@ -240,7 +233,7 @@
             "set:resolvedClientSecretIn=nvl(clientSecretIn, user.clientSecretIn, bundled.clientSecretIn, 'body')",
             "if(resolvedTokenUrl==) && echo \"Error: no tokenUrl for provider '${provider}'; pass --tokenUrl or install a provider package\" 1>&2 && exit 1 || true",
             "if(resolvedUserinfoUrl==) && echo \"Error: no userinfoUrl for provider '${provider}'; pass --userinfoUrl or install a provider package\" 1>&2 && exit 1 || true",
-            "node ${packageDir}/lib/oauth-web.js exchange --tokenUrl value(resolvedTokenUrl) --userinfoUrl value(resolvedUserinfoUrl) --clientId value(clientId) --clientSecret value(clientSecret) --code value(code) --codeVerifier value(codeVerifier) --redirectUri value(redirectUri) --provider value(provider) --map value(resolvedMap) --clientSecretIn value(resolvedClientSecretIn) --includeTokens value(includeTokens)"
+            "aux4 curl oauth exchange --tokenUrl value(resolvedTokenUrl) --userinfoUrl value(resolvedUserinfoUrl) --clientId value(clientId) param(clientSecret) --code value(code) --codeVerifier value(codeVerifier) --redirectUri value(redirectUri) --provider value(provider) --map value(resolvedMap) --clientSecretIn value(resolvedClientSecretIn) --includeTokens value(includeTokens)"
           ],
           "help": {
             "text": "Exchange an authorization code for tokens and build a principal from userinfo (prints principal JSON; --includeTokens true also returns the tokens)",
@@ -315,7 +308,7 @@
             "set:resolvedTokenUrl=nvl(tokenUrl, user.tokenUrl, bundled.tokenUrl)",
             "set:resolvedClientSecretIn=nvl(clientSecretIn, user.clientSecretIn, bundled.clientSecretIn, 'body')",
             "if(resolvedTokenUrl==) && echo \"Error: no tokenUrl for provider '${provider}'; pass --tokenUrl or install a provider package\" 1>&2 && exit 1 || true",
-            "node ${packageDir}/lib/oauth-web.js refresh --tokenUrl value(resolvedTokenUrl) --clientId value(clientId) --clientSecret value(clientSecret) --refreshToken value(refreshToken) --clientSecretIn value(resolvedClientSecretIn)"
+            "aux4 curl oauth refresh --tokenUrl value(resolvedTokenUrl) --clientId value(clientId) param(clientSecret) --refreshToken value(refreshToken) --clientSecretIn value(resolvedClientSecretIn)"
           ],
           "help": {
             "text": "Renew an access token from a refresh token (prints token JSON)",
@@ -365,6 +358,75 @@
           "help": {
             "text": "Broker session store for the hosted-callback + poll login flow (transient authorization codes, never tokens)"
           }
+        },
+        {
+          "name": "begin",
+          "execute": [
+            "aux4 curl oauth begin param(credentialsFile) param(sessionFile) param(authUrl) param(tokenUrl) param(redirectUri) param(params) param(pkce)"
+          ],
+          "help": {
+            "text": "Start hosted OAuth for a dynamic client",
+            "variables": [
+              {
+                "name": "credentialsFile",
+                "text": "Private JSON file with clientId and clientSecret"
+              },
+              {
+                "name": "sessionFile",
+                "text": "Private single-use authorization session file"
+              },
+              {
+                "name": "authUrl",
+                "text": "HTTPS authorization endpoint"
+              },
+              {
+                "name": "tokenUrl",
+                "text": "HTTPS token endpoint"
+              },
+              {
+                "name": "redirectUri",
+                "text": "Hosted HTTPS callback or http://localhost:<port>/callback"
+              },
+              {
+                "name": "params",
+                "text": "Public authorization parameters as a JSON object",
+                "default": "{}"
+              },
+              {
+                "name": "pkce",
+                "text": "Enable PKCE S256",
+                "default": "true"
+              }
+            ]
+          }
+        },
+        {
+          "name": "complete",
+          "execute": [
+            "aux4 curl oauth complete param(credentialsFile) param(sessionFile) param(responseFile) param(tokenUrl)"
+          ],
+          "help": {
+            "text": "Receive a local redirect or consume a hosted approval and return the provider grant",
+            "variables": [
+              {
+                "name": "credentialsFile",
+                "text": "Private JSON file with clientId and clientSecret"
+              },
+              {
+                "name": "sessionFile",
+                "text": "Private single-use authorization session file"
+              },
+              {
+                "name": "responseFile",
+                "text": "Private hosted callback JSON. Omit for the built-in HTTP loopback listener.",
+                "default": ""
+              },
+              {
+                "name": "tokenUrl",
+                "text": "Expected HTTPS token endpoint"
+              }
+            ]
+          }
         }
       ]
     },
@@ -374,7 +436,7 @@
         {
           "name": "park",
           "execute": [
-            "node ${packageDir}/lib/oauth-web.js session-park --id value(id) param(code) param(error) param(dir)"
+            "aux4 curl oauth session-park --id value(id) param(code) param(error) param(dir)"
           ],
           "help": {
             "text": "Park an authorization code (or error) for a pending login session — server-side, transient, single-use",
@@ -404,7 +466,7 @@
         {
           "name": "poll",
           "execute": [
-            "node ${packageDir}/lib/oauth-web.js session-poll --id value(id) param(dir)"
+            "aux4 curl oauth session-poll --id value(id) param(dir)"
           ],
           "help": {
             "text": "Poll a pending login session; returns {status: pending|ready|error|expired} and the code when ready. Single-use — a ready code is removed on read",
@@ -417,6 +479,27 @@
                 "name": "dir",
                 "text": "Session store directory (default: <tmpdir>/oauth-sessions)",
                 "default": ""
+              }
+            ]
+          }
+        },
+        {
+          "name": "callback",
+          "execute": [
+            "aux4 curl oauth session-callback param(namespace) param(query)"
+          ],
+          "help": {
+            "text": "Receive a hosted callback for a dynamic OAuth grant",
+            "variables": [
+              {
+                "name": "namespace",
+                "text": "Fixed application namespace for this route"
+              },
+              {
+                "name": "query",
+                "text": "Callback query from aux4/api",
+                "default": "{}",
+                "private": true
               }
             ]
           }
