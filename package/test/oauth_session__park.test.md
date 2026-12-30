@@ -147,7 +147,7 @@ CLOUD_SYNC_URL=http://localhost:8732/mint CLOUD_SYNC_TOKEN=WRONGTOKEN aux4 oauth
 ```
 
 ```error:partial
-Error: failed to park session: mint failed: HTTP 401
+Error: failed to park session: sync failed: HTTP 401
 ```
 
 ### should return pending (never crash) when the mint endpoint is unreachable
