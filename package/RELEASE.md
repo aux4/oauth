@@ -1,4 +1,4 @@
-# aux4/oauth 0.2.1
+# aux4/oauth 0.2.2
 
 Delegate OAuth flows to aux4/curl 1.4.1 or later. Add begin, complete and session callback commands for dynamic clients.
 
